@@ -19,7 +19,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
 DEFAULTS = dict(
-    output="isogrid.pdf", paper="A4", layout="portrait", pitch="5",
+    output="isogrid.pdf", paper="A4", layout="portrait", lines="vertical", pitch="5",
     vcolor="A9C6E4", vwidth="0.10", dcolor="DCE9F5", dwidth="0.08",
     accent_every="2", accent_color="8FB3DA", accent_width="0.13", cutmarks=True,
 )
@@ -43,22 +43,39 @@ def generate(o):
     size = getattr(pagesizes, o["paper"].upper(), None)
     if size is None:
         raise ValueError(f"未対応の用紙: {o['paper']}")
-    W, H = size
+    PW, PH = size if o["layout"] == "portrait" else (size[1], size[0])  # 用紙の向き(ページ寸法)
     pitch = num(o["pitch"])
     if pitch <= 0:
         raise ValueError("ピッチは正の数")
     dx = pitch * mm
     side = dx / math.cos(math.radians(30))
     t = math.tan(math.radians(30))
-    cx, cy = W / 2, H / 2  # 原点を紙の中央に → 切断位置でも格子が連続
     every = int(num(o["accent_every"]))
 
-    page = (W, H) if o["layout"] == "portrait" else (H, W)
-    c = canvas.Canvas(o["output"], pagesize=page)
+    c = canvas.Canvas(o["output"], pagesize=(PW, PH))
     c.setTitle("Isometric grid + ruled")
-    if o["layout"] == "landscape":  # 縦置き座標系を90°回して横置きに載せる
-        c.translate(H, 0)
+
+    # 切り取りマーク (ページ座標: 縦置きは横中央、横置きは縦中央で切る)
+    if o["cutmarks"]:
+        c.setStrokeColorRGB(0.5, 0.5, 0.5)
+        c.setLineWidth(0.3)
+        c.setDash(2, 2)
+        if o["layout"] == "portrait":
+            c.line(0, PH / 2, 6 * mm, PH / 2)
+            c.line(PW - 6 * mm, PH / 2, PW, PH / 2)
+        else:
+            c.line(PW / 2, 0, PW / 2, 6 * mm)
+            c.line(PW / 2, PH - 6 * mm, PW / 2, PH)
+        c.setDash()
+
+    # 格子: 描画座標系では主線(縦線)が縦。lines=horizontal なら座標系を90°回して紙面上で横線にする
+    if o["lines"] == "horizontal":
+        W, H = PH, PW
+        c.translate(PW, 0)
         c.rotate(90)
+    else:
+        W, H = PW, PH
+    cx, cy = W / 2, H / 2  # 原点を紙の中央に → 切断位置でも格子が連続
 
     c.setStrokeColorRGB(*rgb(o["dcolor"]))
     c.setLineWidth(num(o["dwidth"]) * mm)
@@ -74,13 +91,6 @@ def generate(o):
         c.setStrokeColorRGB(*rgb(o["accent_color"] if acc else o["vcolor"]))
         c.setLineWidth(num(o["accent_width"] if acc else o["vwidth"]) * mm)
         c.line(cx + i * dx, 0, cx + i * dx, H)
-
-    if o["cutmarks"]:
-        c.setStrokeColorRGB(0.5, 0.5, 0.5)
-        c.setLineWidth(0.3)
-        c.setDash(2, 2)
-        c.line(0, cy, 6 * mm, cy)
-        c.line(W - 6 * mm, cy, W, cy)
     c.save()
 
 
@@ -90,7 +100,9 @@ def run_cli(argv):
     p.add_argument("-o", "--output", default=d["output"])
     p.add_argument("--paper", default=d["paper"], help="用紙 (A4, A3, B4 ...)")
     p.add_argument("--layout", choices=["portrait", "landscape"], default=d["layout"],
-                   help="portrait=縦置き(横に切る) / landscape=横置き(縦に切る)")
+                   help="用紙の向き。portrait=縦置き(横中央で切る) / landscape=横置き(縦中央で切る)")
+    p.add_argument("--lines", choices=["vertical", "horizontal"], default=d["lines"],
+                   help="主線の向き(印刷した紙面上)。vertical=縦線 / horizontal=横線")
     p.add_argument("--pitch", default=d["pitch"], help="縦線ピッチ(mm)=横罫ピッチ")
     p.add_argument("--vcolor", default=d["vcolor"], help="縦線の色 RRGGBB")
     p.add_argument("--vwidth", default=d["vwidth"], help="縦線の太さ(mm)")
@@ -106,7 +118,7 @@ def run_cli(argv):
         generate(a)
     except ValueError as e:
         p.error(str(e))
-    print(f"saved: {a['output']} ({a['paper']} {a['layout']}, pitch {a['pitch']}mm)")
+    print(f"saved: {a['output']} ({a['paper']} {a['layout']}, lines {a['lines']}, pitch {a['pitch']}mm)")
 
 
 def run_tui():
@@ -142,8 +154,12 @@ def run_tui():
             with VerticalScroll():
                 with Horizontal():
                     yield Label("印刷向き")
-                    yield Select([("縦置き（横に切る）", "portrait"), ("横置き（縦に切る）", "landscape")],
+                    yield Select([("縦置き（横中央で切る）", "portrait"), ("横置き（縦中央で切る）", "landscape")],
                                  value=DEFAULTS["layout"], allow_blank=False, id="layout")
+                with Horizontal():
+                    yield Label("主線の向き（紙面上）")
+                    yield Select([("縦線", "vertical"), ("横線", "horizontal")],
+                                 value=DEFAULTS["lines"], allow_blank=False, id="lines")
                 for fid, label in FIELDS:
                     with Horizontal():
                         yield Label(label)
@@ -199,6 +215,7 @@ def run_tui():
         def action_generate(self):
             o = {fid: self.query_one(f"#{fid}", Input).value for fid, _ in FIELDS}
             o["layout"] = self.query_one("#layout", Select).value
+            o["lines"] = self.query_one("#lines", Select).value
             o["cutmarks"] = self.query_one("#cutmarks", Checkbox).value
             st = self.query_one("#status", Static)
             try:
