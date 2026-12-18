@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "isogrid"
+version = "0.1.0"
+description = "アイソメ方眼＋横罫 兼用シート(PDF)ジェネレータ (TUI/CLI)"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["reportlab", "textual>=0.60"]
+
+[project.scripts]
+isogrid = "isogrid:main"
+
+[tool.setuptools]
+py-modules = ["isogrid"]

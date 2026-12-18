@@ -1,0 +1,195 @@
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["reportlab", "textual>=0.60"]
+# ///
+"""アイソメ方眼＋横罫 兼用シート生成
+
+縦線(主線)を濃く、斜め線(補助線)を薄く描く。用紙を半分に切って、
+ヨコ持ち=アイソメ方眼 / タテ持ち=横罫ノート として使う。
+
+  isogrid                 引数なし: TUIを起動
+  isogrid -o out.pdf ...  引数あり: そのままPDFを生成(CLI)
+"""
+import argparse
+import math
+import sys
+
+from reportlab.lib import pagesizes
+from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas
+
+DEFAULTS = dict(
+    output="isogrid.pdf", paper="A4", layout="portrait", pitch="7",
+    vcolor="73ADE0", vwidth="0.22", dcolor="CCE3F5", dwidth="0.12",
+    accent_every="5", accent_color="4D8CCC", accent_width="0.3", cutmarks=True,
+)
+
+
+def rgb(h):
+    h = h.strip().lstrip("#")
+    if len(h) != 6:
+        raise ValueError(f"色は RRGGBB で指定: {h!r}")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def generate(o):
+    """縦線(主線)を濃く、斜め線(補助線)を薄く描いたPDFを書き出す。"""
+    size = getattr(pagesizes, o["paper"].upper(), None)
+    if size is None:
+        raise ValueError(f"未対応の用紙: {o['paper']}")
+    W, H = size
+    pitch = float(o["pitch"])
+    if pitch <= 0:
+        raise ValueError("ピッチは正の数")
+    dx = pitch * mm
+    side = dx / math.cos(math.radians(30))
+    t = math.tan(math.radians(30))
+    cx, cy = W / 2, H / 2  # 原点を紙の中央に → 切断位置でも格子が連続
+    every = int(o["accent_every"])
+
+    page = (W, H) if o["layout"] == "portrait" else (H, W)
+    c = canvas.Canvas(o["output"], pagesize=page)
+    c.setTitle("Isometric grid + ruled")
+    if o["layout"] == "landscape":  # 縦置き座標系を90°回して横置きに載せる
+        c.translate(H, 0)
+        c.rotate(90)
+
+    c.setStrokeColorRGB(*rgb(o["dcolor"]))
+    c.setLineWidth(float(o["dwidth"]))
+    k = int((W * t + H) / side) + 3
+    for s in (1, -1):
+        for j in range(-k, k + 1):
+            yb = cy + j * side
+            c.line(cx - W, yb - s * W * t, cx + W, yb + s * W * t)
+
+    n = int(W / dx / 2) + 2
+    for i in range(-n, n + 1):
+        acc = every > 0 and i % every == 0
+        c.setStrokeColorRGB(*rgb(o["accent_color"] if acc else o["vcolor"]))
+        c.setLineWidth(float(o["accent_width"] if acc else o["vwidth"]))
+        c.line(cx + i * dx, 0, cx + i * dx, H)
+
+    if o["cutmarks"]:
+        c.setStrokeColorRGB(0.5, 0.5, 0.5)
+        c.setLineWidth(0.3)
+        c.setDash(2, 2)
+        c.line(0, cy, 6 * mm, cy)
+        c.line(W - 6 * mm, cy, W, cy)
+    c.save()
+
+
+def run_cli(argv):
+    d = DEFAULTS
+    p = argparse.ArgumentParser(prog="isogrid", description="アイソメ方眼＋横罫 兼用シート生成 (引数なしでTUI)")
+    p.add_argument("-o", "--output", default=d["output"])
+    p.add_argument("--paper", default=d["paper"], help="用紙 (A4, A3, B4 ...)")
+    p.add_argument("--layout", choices=["portrait", "landscape"], default=d["layout"],
+                   help="portrait=縦置き(横に切る) / landscape=横置き(縦に切る)")
+    p.add_argument("--pitch", default=d["pitch"], help="縦線ピッチ(mm)=横罫ピッチ")
+    p.add_argument("--vcolor", default=d["vcolor"], help="縦線の色 RRGGBB")
+    p.add_argument("--vwidth", default=d["vwidth"], help="縦線の太さ(pt)")
+    p.add_argument("--dcolor", default=d["dcolor"], help="斜め線の色 RRGGBB")
+    p.add_argument("--dwidth", default=d["dwidth"], help="斜め線の太さ(pt)")
+    p.add_argument("--accent-every", default=d["accent_every"], help="N本ごとに縦線を強調 (0で無効)")
+    p.add_argument("--accent-color", default=d["accent_color"], help="強調縦線の色 RRGGBB")
+    p.add_argument("--accent-width", default=d["accent_width"], help="強調縦線の太さ(pt)")
+    p.add_argument("--no-cutmarks", action="store_true", help="切り取りマークを描かない")
+    a = vars(p.parse_args(argv))
+    a["cutmarks"] = not a.pop("no_cutmarks")
+    try:
+        generate(a)
+    except ValueError as e:
+        p.error(str(e))
+    print(f"saved: {a['output']} ({a['paper']} {a['layout']}, pitch {a['pitch']}mm)")
+
+
+def run_tui():
+    from textual.app import App, ComposeResult
+    from textual.containers import Horizontal, VerticalScroll
+    from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Select, Static
+
+    FIELDS = [
+        ("output", "出力ファイル"), ("paper", "用紙 (A4/A3/B4..)"), ("pitch", "縦線ピッチ mm（=横罫ピッチ）"),
+        ("vcolor", "縦線の色 RRGGBB"), ("vwidth", "縦線の太さ pt"),
+        ("dcolor", "斜め線の色 RRGGBB"), ("dwidth", "斜め線の太さ pt"),
+        ("accent_every", "N本ごとに強調 (0=なし)"), ("accent_color", "強調線の色 RRGGBB"),
+        ("accent_width", "強調線の太さ pt"),
+    ]
+    SWATCH = {"vcolor", "dcolor", "accent_color"}
+
+    class IsoApp(App):
+        TITLE = "isogrid"
+        SUB_TITLE = "アイソメ方眼＋横罫ジェネレータ"
+        CSS = """
+        Horizontal { height: 3; }
+        Label { width: 34; padding: 1 1; }
+        Input { width: 24; }
+        Select { width: 24; }
+        .sw { width: 8; height: 3; margin-left: 1; }
+        #status { padding: 1 2; }
+        Button { margin: 1 2; }
+        """
+        BINDINGS = [("ctrl+g", "generate", "生成"), ("ctrl+q", "quit", "終了")]
+
+        def compose(self) -> ComposeResult:
+            yield Header()
+            with VerticalScroll():
+                with Horizontal():
+                    yield Label("印刷向き")
+                    yield Select([("縦置き（横に切る）", "portrait"), ("横置き（縦に切る）", "landscape")],
+                                 value=DEFAULTS["layout"], allow_blank=False, id="layout")
+                for fid, label in FIELDS:
+                    with Horizontal():
+                        yield Label(label)
+                        yield Input(DEFAULTS[fid], id=fid)
+                        if fid in SWATCH:
+                            yield Static("", classes="sw", id=f"sw_{fid}")
+                with Horizontal():
+                    yield Label("切り取りマーク")
+                    yield Checkbox("描く", DEFAULTS["cutmarks"], id="cutmarks")
+                yield Button("PDFを生成 (Ctrl+G)", variant="primary", id="go")
+                yield Static("", id="status")
+            yield Footer()
+
+        def on_mount(self):
+            for fid in SWATCH:
+                self._swatch(fid)
+
+        def _swatch(self, fid):
+            try:
+                h = self.query_one(f"#{fid}", Input).value.strip().lstrip("#")
+                rgb(h)
+                self.query_one(f"#sw_{fid}", Static).styles.background = f"#{h}"
+            except Exception:
+                pass
+
+        def on_input_changed(self, ev):
+            if ev.input.id in SWATCH:
+                self._swatch(ev.input.id)
+
+        def on_button_pressed(self, ev):
+            self.action_generate()
+
+        def action_generate(self):
+            o = {fid: self.query_one(f"#{fid}", Input).value for fid, _ in FIELDS}
+            o["layout"] = self.query_one("#layout", Select).value
+            o["cutmarks"] = self.query_one("#cutmarks", Checkbox).value
+            st = self.query_one("#status", Static)
+            try:
+                generate(o)
+                st.update(f"[green]生成しました: {o['output']}[/]")
+            except Exception as e:
+                st.update(f"[red]エラー: {e}[/]")
+
+    return IsoApp
+
+
+def main():
+    if len(sys.argv) > 1:
+        run_cli(sys.argv[1:])
+    else:
+        run_tui()().run()
+
+
+if __name__ == "__main__":
+    main()
