@@ -178,6 +178,12 @@ def run_tui():
         def on_key(self, ev):
             """数値欄で ↑/↓ キーで増減 (小数点を打てない環境の代替)。"""
             w = self.focused
+            if ev.key in ("decimal", "kp_decimal", "separator") and isinstance(w, Input):
+                # kitty キーボードプロトコル端末では、テンキーの小数点が文字なしの
+                # "decimal" キーとして届き Input に無視されるため、ここで "." を挿入する
+                w.insert_text_at_cursor(".")
+                ev.stop()
+                return
             if ev.key in ("up", "down") and isinstance(w, Input) and w.id in self.STEPS:
                 try:
                     v = num(w.value) + (self.STEPS[w.id] if ev.key == "up" else -self.STEPS[w.id])
