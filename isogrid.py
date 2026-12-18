@@ -19,10 +19,16 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
 DEFAULTS = dict(
-    output="isogrid.pdf", paper="A4", layout="portrait", pitch="7",
-    vcolor="73ADE0", vwidth="0.22", dcolor="CCE3F5", dwidth="0.12",
-    accent_every="5", accent_color="4D8CCC", accent_width="0.3", cutmarks=True,
+    output="isogrid.pdf", paper="A4", layout="portrait", pitch="5",
+    vcolor="A9C6E4", vwidth="0.10", dcolor="DCE9F5", dwidth="0.08",
+    accent_every="2", accent_color="8FB3DA", accent_width="0.13", cutmarks=True,
 )
+
+
+def num(v):
+    """全角・句点なども許容して数値化 (例: '０。５' → 0.5)。"""
+    t = str(v).strip().translate(str.maketrans("０１２３４５６７８９．。，、,", "0123456789....."))
+    return float(t)
 
 
 def rgb(h):
@@ -38,14 +44,14 @@ def generate(o):
     if size is None:
         raise ValueError(f"未対応の用紙: {o['paper']}")
     W, H = size
-    pitch = float(o["pitch"])
+    pitch = num(o["pitch"])
     if pitch <= 0:
         raise ValueError("ピッチは正の数")
     dx = pitch * mm
     side = dx / math.cos(math.radians(30))
     t = math.tan(math.radians(30))
     cx, cy = W / 2, H / 2  # 原点を紙の中央に → 切断位置でも格子が連続
-    every = int(o["accent_every"])
+    every = int(num(o["accent_every"]))
 
     page = (W, H) if o["layout"] == "portrait" else (H, W)
     c = canvas.Canvas(o["output"], pagesize=page)
@@ -55,7 +61,7 @@ def generate(o):
         c.rotate(90)
 
     c.setStrokeColorRGB(*rgb(o["dcolor"]))
-    c.setLineWidth(float(o["dwidth"]))
+    c.setLineWidth(num(o["dwidth"]) * mm)
     k = int((W * t + H) / side) + 3
     for s in (1, -1):
         for j in range(-k, k + 1):
@@ -66,7 +72,7 @@ def generate(o):
     for i in range(-n, n + 1):
         acc = every > 0 and i % every == 0
         c.setStrokeColorRGB(*rgb(o["accent_color"] if acc else o["vcolor"]))
-        c.setLineWidth(float(o["accent_width"] if acc else o["vwidth"]))
+        c.setLineWidth(num(o["accent_width"] if acc else o["vwidth"]) * mm)
         c.line(cx + i * dx, 0, cx + i * dx, H)
 
     if o["cutmarks"]:
@@ -87,12 +93,12 @@ def run_cli(argv):
                    help="portrait=縦置き(横に切る) / landscape=横置き(縦に切る)")
     p.add_argument("--pitch", default=d["pitch"], help="縦線ピッチ(mm)=横罫ピッチ")
     p.add_argument("--vcolor", default=d["vcolor"], help="縦線の色 RRGGBB")
-    p.add_argument("--vwidth", default=d["vwidth"], help="縦線の太さ(pt)")
+    p.add_argument("--vwidth", default=d["vwidth"], help="縦線の太さ(mm)")
     p.add_argument("--dcolor", default=d["dcolor"], help="斜め線の色 RRGGBB")
-    p.add_argument("--dwidth", default=d["dwidth"], help="斜め線の太さ(pt)")
+    p.add_argument("--dwidth", default=d["dwidth"], help="斜め線の太さ(mm)")
     p.add_argument("--accent-every", default=d["accent_every"], help="N本ごとに縦線を強調 (0で無効)")
     p.add_argument("--accent-color", default=d["accent_color"], help="強調縦線の色 RRGGBB")
-    p.add_argument("--accent-width", default=d["accent_width"], help="強調縦線の太さ(pt)")
+    p.add_argument("--accent-width", default=d["accent_width"], help="強調縦線の太さ(mm)")
     p.add_argument("--no-cutmarks", action="store_true", help="切り取りマークを描かない")
     a = vars(p.parse_args(argv))
     a["cutmarks"] = not a.pop("no_cutmarks")
@@ -110,10 +116,10 @@ def run_tui():
 
     FIELDS = [
         ("output", "出力ファイル"), ("paper", "用紙 (A4/A3/B4..)"), ("pitch", "縦線ピッチ mm（=横罫ピッチ）"),
-        ("vcolor", "縦線の色 RRGGBB"), ("vwidth", "縦線の太さ pt"),
-        ("dcolor", "斜め線の色 RRGGBB"), ("dwidth", "斜め線の太さ pt"),
+        ("vcolor", "縦線の色 RRGGBB"), ("vwidth", "縦線の太さ mm"),
+        ("dcolor", "斜め線の色 RRGGBB"), ("dwidth", "斜め線の太さ mm"),
         ("accent_every", "N本ごとに強調 (0=なし)"), ("accent_color", "強調線の色 RRGGBB"),
-        ("accent_width", "強調線の太さ pt"),
+        ("accent_width", "強調線の太さ mm"),
     ]
     SWATCH = {"vcolor", "dcolor", "accent_color"}
 
@@ -166,6 +172,20 @@ def run_tui():
         def on_input_changed(self, ev):
             if ev.input.id in SWATCH:
                 self._swatch(ev.input.id)
+
+        STEPS = {"pitch": 0.5, "vwidth": 0.01, "dwidth": 0.01, "accent_width": 0.01, "accent_every": 1}
+
+        def on_key(self, ev):
+            """数値欄で ↑/↓ キーで増減 (小数点を打てない環境の代替)。"""
+            w = self.focused
+            if ev.key in ("up", "down") and isinstance(w, Input) and w.id in self.STEPS:
+                try:
+                    v = num(w.value) + (self.STEPS[w.id] if ev.key == "up" else -self.STEPS[w.id])
+                except ValueError:
+                    return
+                v = max(v, 0)
+                w.value = str(int(v)) if w.id == "accent_every" else f"{v:.2f}".rstrip("0").rstrip(".") or "0"
+                ev.stop()
 
         def on_button_pressed(self, ev):
             self.action_generate()
